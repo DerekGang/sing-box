@@ -199,6 +199,10 @@ func (r *Router) buildRules(startRules bool) ([]adapter.DNSRule, bool, dnsRuleMo
 	if err != nil {
 		return nil, false, dnsRuleModeFlags{}, err
 	}
+	err = validateRuleItemServers(r.rawRules, r.transport)
+	if err != nil {
+		return nil, false, dnsRuleModeFlags{}, err
+	}
 	newRules := make([]adapter.DNSRule, 0, len(r.rawRules))
 	for i, ruleOptions := range r.rawRules {
 		var dnsRule adapter.DNSRule
@@ -1628,6 +1632,68 @@ func validateRuleActionServers(rules []option.DNSRule, transportManager adapter.
 		}
 		if dnsRuleActionType(rule) == C.RuleActionTypeEvaluate && transport.Type() == C.DNSTypeFakeIP {
 			return E.New("dns rule[", i, "]: evaluate action cannot use fakeip server: ", server)
+		}
+	}
+	return nil
+}
+
+func validateRuleItemServers(rules []option.DNSRule, transportManager adapter.DNSTransportManager) error {
+	for i, rule := range rules {
+		err := validateRuleItemServersTree(rule, transportManager)
+		if err != nil {
+			return E.Cause(err, "dns rule[", i, "]")
+		}
+	}
+	return nil
+}
+
+func validateRuleItemServersTree(rule option.DNSRule, transportManager adapter.DNSTransportManager) error {
+	switch rule.Type {
+	case "", C.RuleTypeDefault:
+		return validateDefaultRuleItemServers(rule.DefaultOptions, transportManager)
+	case C.RuleTypeLogical:
+		for i, subRule := range rule.LogicalOptions.Rules {
+			err := validateRuleItemServersTree(subRule, transportManager)
+			if err != nil {
+				return E.Cause(err, "sub rule[", i, "]")
+			}
+		}
+		return nil
+	default:
+		return nil
+	}
+}
+
+func validateDefaultRuleItemServers(rule option.DefaultDNSRule, transportManager adapter.DNSTransportManager) error {
+	for _, serverTag := range rule.PreferredBy {
+		rawTransport, loaded := transportManager.Transport(serverTag)
+		if !loaded {
+			return E.New("DNS server not found: ", serverTag)
+		}
+		if _, supported := rawTransport.(adapter.DNSTransportWithPreferredDomain); !supported {
+			return E.New("DNS server type does not support preferred_by: ", rawTransport.Type())
+		}
+	}
+	if rule.DNSServerAddress != nil {
+		for _, entry := range rule.DNSServerAddress.Entries() {
+			rawTransport, loaded := transportManager.Transport(entry.Key)
+			if !loaded {
+				return E.New("DNS server not found: ", entry.Key)
+			}
+			if _, supported := rawTransport.(adapter.DNSTransportWithConfiguration); !supported {
+				return E.New("DNS server type does not support dns_server_address: ", rawTransport.Type())
+			}
+		}
+	}
+	if rule.DNSSearchDomain != nil {
+		for _, entry := range rule.DNSSearchDomain.Entries() {
+			rawTransport, loaded := transportManager.Transport(entry.Key)
+			if !loaded {
+				return E.New("DNS server not found: ", entry.Key)
+			}
+			if _, supported := rawTransport.(adapter.DNSTransportWithConfiguration); !supported {
+				return E.New("DNS server type does not support dns_search_domain: ", rawTransport.Type())
+			}
 		}
 	}
 	return nil
